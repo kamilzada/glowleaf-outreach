@@ -6,6 +6,7 @@ type Log = { at: number; kind: string; text: string };
 type Inv = {
   inviteId: string; creatorName: string; creatorEmail: string; campaign: string; state: string;
   standardFee: number; maxFee: number; offeredFee: number; agreedFee: number | null; log: Log[];
+  countered: boolean; clarified: boolean; reminded: boolean;
 };
 type Out = { id: string; to: string; subject: string; body: string; status: string; kind: string };
 type Batch = { id: string; createdAt: number; complete: boolean; summaryLines: string[]; invitations: Inv[]; outbox: Out[] };
@@ -26,9 +27,80 @@ function Status({ s }: { s: string }) {
   return <span className={`st st--${s.toLowerCase()}`}>{LABEL[s] ?? s}</span>;
 }
 
-function Ledger({ batch, filter }: { batch: Batch; filter: string }) {
+const SORTS: Record<string, string> = { invite: "Invite ID", creator: "Creator", activity: "Latest activity" };
+const LANES = [
+  { id: "outreach", name: "Outreach", note: "Invited, no reply yet" },
+  { id: "negotiating", name: "Negotiating", note: "A fee or a clarification is in play" },
+  { id: "decision", name: "Needs your decision", note: "Terms only the manager can approve" },
+  { id: "locked", name: "Deal locked", note: "A clear yes to a specific fee" },
+  { id: "closed", name: "Closed", note: "Declined or no response" },
+];
+const laneOf = (i: Inv) =>
+  i.state === "CONFIRMED" ? "locked"
+  : i.state === "ESCALATED" ? "decision"
+  : i.state === "DECLINED" || i.state === "NO_RESPONSE" ? "closed"
+  : i.countered || i.clarified ? "negotiating"
+  : "outreach";
+const lastAt = (i: Inv) => (i.log.length ? i.log[i.log.length - 1].at : 0);
+const lastNote = (i: Inv) => {
+  for (let k = i.log.length - 1; k >= 0; k--) if (i.log[k].kind === "system") return i.log[k].text;
+  return "";
+};
+
+function applyView(rows: Inv[], status: string, q: string, sort: string) {
+  const needle = q.trim().toLowerCase();
+  const out = rows.filter(
+    (i) =>
+      (status === "ALL" || i.state === status) &&
+      (!needle || `${i.inviteId} ${i.creatorName} ${i.creatorEmail} ${i.campaign}`.toLowerCase().includes(needle)),
+  );
+  out.sort((a, b) =>
+    sort === "creator" ? a.creatorName.localeCompare(b.creatorName)
+    : sort === "activity" ? lastAt(b) - lastAt(a)
+    : a.inviteId.localeCompare(b.inviteId, undefined, { numeric: true }),
+  );
+  return out;
+}
+
+function Board({ rows }: { rows: Inv[] }) {
+  return (
+    <div className="board" role="list" aria-label="Deal board">
+      {LANES.map((l) => {
+        const cards = rows.filter((i) => laneOf(i) === l.id);
+        return (
+          <section className="lane" key={l.id} role="listitem" aria-labelledby={`lane-${l.id}`}>
+            <header className="lane__head">
+              <h3 id={`lane-${l.id}`}>{l.name}</h3>
+              <span className="num lane__n">{cards.length}</span>
+            </header>
+            <p className="hint">{l.note}</p>
+            <ul className="cards">
+              {cards.map((i) => (
+                <li className="deal" key={i.inviteId}>
+                  <div className="deal__top">
+                    <span className="code">{i.inviteId}</span>
+                    <Status s={i.state} />
+                  </div>
+                  <strong>{i.creatorName}</strong>
+                  <span className="sub">{i.campaign}</span>
+                  <div className="deal__fee num">
+                    {i.agreedFee !== null ? <>Agreed {inr(i.agreedFee)}</> : <>Offer {inr(i.offeredFee)} of {inr(i.maxFee)}</>}
+                  </div>
+                  {lastNote(i) && <p className="deal__note">{lastNote(i)}</p>}
+                </li>
+              ))}
+              {cards.length === 0 && <li className="lane__empty">Nothing here yet</li>}
+            </ul>
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function Ledger({ batch, filter, q, sort }: { batch: Batch; filter: string; q: string; sort: string }) {
   const [open, setOpen] = useState<Record<string, boolean>>({});
-  const rows = batch.invitations.filter((i) => filter === "ALL" || i.state === filter);
+  const rows = applyView(batch.invitations, filter, q, sort);
   return (
     <>
       <table>
@@ -75,7 +147,7 @@ function Ledger({ batch, filter }: { batch: Batch; filter: string }) {
             </Fragment>
           ))}
           {rows.length === 0 && (
-            <tr><td colSpan={7}><span className="hint">No invitations with this status.</span></td></tr>
+            <tr><td colSpan={7}><span className="hint">No invitations match.</span></td></tr>
           )}
         </tbody>
       </table>
@@ -126,19 +198,30 @@ export default function Page() {
   const [replyText, setReplyText] = useState("");
   const [replyOut, setReplyOut] = useState<{ ok: boolean; text: string } | null>(null);
   const [filter, setFilter] = useState("ALL");
+  const [view, setView] = useState("ledger");
+  const [q, setQ] = useState("");
+  const [sort, setSort] = useState("invite");
   const fileRef = useRef<HTMLInputElement>(null);
 
-  // filter lives in the URL
+  // view, search, sort and status filter live in the URL
   useEffect(() => {
-    const f = new URLSearchParams(window.location.search).get("status");
+    const p = new URLSearchParams(window.location.search);
+    const f = p.get("status");
     if (f && (f === "ALL" || ORDER.includes(f))) setFilter(f);
+    if (p.get("view") === "board") setView("board");
+    setQ(p.get("q") ?? "");
+    const so = p.get("sort");
+    if (so && SORTS[so]) setSort(so);
   }, []);
-  const pick = (f: string) => {
-    setFilter(f);
+  const setParam = (key: string, val: string, dflt: string) => {
     const u = new URL(window.location.href);
-    if (f === "ALL") u.searchParams.delete("status"); else u.searchParams.set("status", f);
+    if (!val || val === dflt) u.searchParams.delete(key); else u.searchParams.set(key, val);
     window.history.replaceState(null, "", u);
   };
+  const pick = (f: string) => { setFilter(f); setParam("status", f, "ALL"); };
+  const pickView = (v: string) => { setView(v); setParam("view", v, "ledger"); };
+  const pickQ = (v: string) => { setQ(v); setParam("q", v, ""); };
+  const pickSort = (v: string) => { setSort(v); setParam("sort", v, "invite"); };
 
   const load = useCallback(async () => {
     try {
@@ -274,16 +357,36 @@ export default function Page() {
           <div className="ledger__head">
             <h2 id="l-h">Invitations</h2>
             {latest && (
-              <nav className="tabs" aria-label="Filter by status">
-                {["ALL", ...ORDER].map((s) => (
-                  <button type="button" key={s} className="tab" aria-pressed={filter === s} onClick={() => pick(s)}>
-                    {s === "ALL" ? "All" : LABEL[s]}
-                    <span className="num">{s === "ALL" ? latest.invitations.length : count(s)}</span>
-                  </button>
-                ))}
-              </nav>
+              <div className="viewswitch" role="group" aria-label="View">
+                <button type="button" className="tab" aria-pressed={view === "ledger"} onClick={() => pickView("ledger")}>Ledger</button>
+                <button type="button" className="tab" aria-pressed={view === "board"} onClick={() => pickView("board")}>Board</button>
+              </div>
             )}
           </div>
+          {latest && (
+            <div className="bartools">
+              <div className="field field--search">
+                <label htmlFor="q">Search</label>
+                <input id="q" className="input" type="search" name="q" autoComplete="off" placeholder="Invite, creator or campaign" value={q} onChange={(e) => pickQ(e.target.value)} />
+              </div>
+              <div className="field field--sort">
+                <label htmlFor="sort">Sort by</label>
+                <select id="sort" className="input" value={sort} onChange={(e) => pickSort(e.target.value)}>
+                  {Object.entries(SORTS).map(([k, v]) => (<option key={k} value={k}>{v}</option>))}
+                </select>
+              </div>
+              {view === "ledger" && (
+                <nav className="tabs" aria-label="Filter by status">
+                  {["ALL", ...ORDER].map((s) => (
+                    <button type="button" key={s} className="tab" aria-pressed={filter === s} onClick={() => pick(s)}>
+                      {s === "ALL" ? "All" : LABEL[s]}
+                      <span className="num">{s === "ALL" ? latest.invitations.length : count(s)}</span>
+                    </button>
+                  ))}
+                </nav>
+              )}
+            </div>
+          )}
 
           {loadError && !state && (
             <div className="msg msg--error" role="alert">
@@ -302,7 +405,20 @@ export default function Page() {
           {latest && (
             <>
               <p className="when">Uploaded {day(latest.createdAt)}. {latest.complete ? "Every invitation is resolved and the summary has been sent." : "Replies still coming in."}</p>
-              <Ledger batch={latest} filter={filter} />
+              {view === "board" ? <Board rows={applyView(latest.invitations, "ALL", q, sort)} /> : <Ledger batch={latest} filter={filter} q={q} sort={sort} />}
+              {view === "board" && (
+                <details className="more">
+                  <summary>Emails for this campaign ({latest.outbox.length})</summary>
+                  {latest.outbox.map((o) => (
+                    <div className="mail" key={o.id}>
+                      <details>
+                        <summary><span>{o.subject}</span><span className="hint">to {o.to}, {o.status === "logged" ? "logged, not sent" : o.status}</span></summary>
+                        <pre>{o.body}</pre>
+                      </details>
+                    </div>
+                  ))}
+                </details>
+              )}
             </>
           )}
           {batches.slice(1).length > 0 && (
@@ -311,7 +427,7 @@ export default function Page() {
               {batches.slice(1).map((b) => (
                 <div key={b.id} style={{ marginTop: "var(--space-md)" }}>
                   <p className="when">Uploaded {day(b.createdAt)}</p>
-                  <Ledger batch={b} filter="ALL" />
+                  <Ledger batch={b} filter="ALL" q="" sort="invite" />
                 </div>
               ))}
             </details>
