@@ -1,0 +1,17 @@
+name: Poll inbox and run reminders
+
+# Calls the app every 5 minutes: reads creator replies from Gmail and runs the
+# reminder / no-response timers. (Vercel's free plan only allows a daily cron.)
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Call /api/tick
+        run: |
+          curl --fail --silent --show-error --max-time 60 -X POST \
+            "https://glowleaf-outreach-three.vercel.app/api/tick"
