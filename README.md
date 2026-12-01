@@ -54,7 +54,7 @@ With no Gmail keys the app runs in **dry-run**: emails are logged and shown in t
 3. **Gemini**: free key from https://aistudio.google.com
 4. **Vercel**: import the GitHub repo and add the env vars from `.env.example`:
    `GEMINI_API_KEY, GMAIL_USER, GMAIL_APP_PASSWORD, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY`.
-5. **Inbox polling**: Vercel Hobby cron runs at most daily, so also call `GET https://<your-app>.vercel.app/api/tick` every minute from a free pinger (cron-job.org). The open dashboard also polls once a minute.
+5. **Inbox polling**: Vercel Hobby cron runs at most daily, so `.github/workflows/tick.yml` calls `POST /api/tick` every 5 minutes (edit the URL in that file to your own domain). The open dashboard also polls once a minute. For 1-minute polling you can add a free pinger such as cron-job.org.
 
 ## Layout
 - `src/lib/rules.ts` deterministic decisions · `classify.ts` Gemini reader + safe fallback
