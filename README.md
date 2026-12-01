@@ -4,6 +4,9 @@ Upload a campaign roster (Excel). The system emails every invited creator, negot
 
 College assignment: Mesa AI Term 2 mid-term build.
 
+**Live app:** https://glowleaf-outreach-three.vercel.app (no login)  
+**Repo:** https://github.com/kamilzada/glowleaf-outreach
+
 ## How it works
 
 1. **Upload** `.xlsx` (sheets `Creators` and `Invitations`, see `public/Glowleaf_Input_Template.xlsx`). The file is validated first. If anything is wrong (missing sheet, creator not on the list, creator without email, invitation without manager email, bad fees...) the manager is emailed what is wrong and **nothing is sent to creators**.
